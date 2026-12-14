@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import backendModule from './backend.js';
 import appModule from '../server/app.js';
 import clock from '../server/clock.js';
+import demo from '../server/demo.js';
 
 const { createCloudBackend } = backendModule; const { createApp, collector, SECURITY } = appModule;
 const MB = 1024 * 1024; const LIMITS = { file: 25 * MB, import: 5 * MB }; // Cloudflare gives the app 128 MB of memory
@@ -11,9 +12,14 @@ const log = (m) => console.log(m);
 export class Studio extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env); clock.setZone(env.TIME_ZONE || 'UTC');
-    this.backend = createCloudBackend(ctx.storage, log); this.app = createApp({ b: this.backend, setupCode: env.SETUP_CODE || null, log, limits: LIMITS });
-    ctx.blockConcurrencyWhile(async () => { if (await ctx.storage.getAlarm() === null) await ctx.storage.setAlarm(Date.now() + 6e4); });
+    this.demo = env.DEMO === 'on'; this.open();
+    ctx.blockConcurrencyWhile(async () => { if (this.demo && !this.backend.users.count()) await this.fill(); else if (await ctx.storage.getAlarm() === null) await ctx.storage.setAlarm(Date.now() + 6e4); });
   }
+
+  open() { this.backend = createCloudBackend(this.ctx.storage, log); this.app = createApp({ b: this.backend, demo: this.demo, publicDemo: this.demo, setupCode: this.env.SETUP_CODE || null, log, limits: LIMITS }); }
+
+  // Puts the demo back to its sample data, now and every 24 hours.
+  async fill() { await this.ctx.storage.deleteAll(); this.open(); demo.seed(this.backend); await this.backend.users.seed(demo.ACCOUNTS); await this.ctx.storage.setAlarm(Date.now() + 24 * 36e5); }
 
   async fetch(request) {
     const url = new URL(request.url); const headers = Object.fromEntries(request.headers); const origin = headers.origin;
@@ -24,6 +30,7 @@ export class Studio extends DurableObject {
 
   // Cloudflare wakes the app for this even when nobody is using it.
   async alarm() {
+    if (this.demo) return this.ctx.blockConcurrencyWhile(() => this.fill());
     await this.ctx.storage.setAlarm(Date.now() + 6 * 36e5);
     try { this.backend.files.autoBackup(); this.backend.files.housekeeping(); } catch (e) { log(`Automatic backup failed: ${e.stack}`); }
   }
@@ -36,4 +43,6 @@ export async function forward(request, studio) {
   try { return await studio.fetch(request); }
   catch (e) { console.error(e.stack || e); return Response.json({ ok: false, code: 'ERROR', message: 'The app is busy or has used up today\'s free Cloudflare allowance. Try again in a moment. The allowance resets at 00:00 UTC.' }, { status: 503, headers: SECURITY }); }
 }
-export default { fetch: (request, env) => forward(request, env.STUDIO.get(env.STUDIO.idFromName('studio'), { locationHint: 'apac' })) };
+// The demo has its own database, so switching it on or off never touches the real studio.
+export const studioName = (env) => (env.DEMO === 'on' ? 'demo' : 'studio');
+export default { fetch: (request, env) => forward(request, env.STUDIO.get(env.STUDIO.idFromName(studioName(env)), { locationHint: 'apac' })) };

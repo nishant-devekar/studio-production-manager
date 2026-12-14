@@ -90,7 +90,7 @@ The app runs on Cloudflare's free plan with a permanent `https://` link. No serv
    npx wrangler secret put SETUP_CODE
    ```
 
-4. Open the link and create the admin account straight away. Then add your team under **Team**.
+4. Set `DEMO` to `off` in `wrangler.jsonc` and publish again. Open the link and create the admin account straight away. Then add your team under **Team**.
 
 **Update:** run `npm run publish:cloud` again. Data is kept and people stay signed in.
 
@@ -99,6 +99,8 @@ The app runs on Cloudflare's free plan with a permanent `https://` link. No serv
 **Free plan limits:** 1 GB for records, attachments and backups together; 25 MB per attachment; 5 MB per imported file. Daily allowances for requests and database use reset at 00:00 UTC. If one runs out, the app stops working until then, and you are not charged.
 
 Set your time zone in `wrangler.jsonc`. It decides when a day starts for ETAs and daily backups.
+
+**Demo or real studio:** `DEMO` in `wrangler.jsonc` decides what the link shows. `on` opens sample data with a button for each role, without setup. Anyone with the link can use and change it, and it resets every 24 hours, so never enter real data. File uploads and account changes are switched off. `off` opens the real studio with team logins. Publish again after changing it. Each has its own database, so switching loses nothing in the real studio.
 
 ### Put it on your own server
 

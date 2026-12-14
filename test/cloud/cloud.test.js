@@ -47,3 +47,11 @@ test('the app being stopped keeps people signed in, and the daily backup runs by
 test('screens are served with the same protection headers', async () => {
   const r = await fetch(`${cf.url}/`); assert.equal(r.status, 200); assert.match(r.headers.get('content-security-policy'), /default-src 'self'/); assert.equal(r.headers.get('x-robots-tag'), 'noindex, nofollow'); assert.match((await fetch(`${cf.url}/session`)).headers.get('content-security-policy'), /default-src 'self'/);
 });
+test('public demo: role buttons work, nothing can be uploaded or locked, and it resets', async () => {
+  const s = client(cf.url, `demo-${Date.now()}`); const ses = await (await s.get('/session')).json(); assert.equal(ses.setup, false); assert.deepEqual(ses.demo.map((d) => d.role), ['Admin', 'Producer', 'Coordinator', 'Viewer']);
+  const c = {}; for (const d of ses.demo) { const r = await s.enter('/login', d); assert.equal(r.ok, true, d.role); c[d.role] = r.cookie; } const A = s.as(c.Admin); const before = (await A('projects')).data; assert.ok(before.length >= 3);
+  for (const n of ['addUser', 'editUser', 'setUserDisabled', 'resetUserPassword', 'changePassword']) assert.match((await A(n, { id: 2, name: 'x', role: 'Viewer', username: 'x1' })).message, /switched off in the demo/, n);
+  assert.match((await add(s, c.Admin, 'entity=project&id=1', 'a.pdf', 'x')).message, /does not accept files/); assert.match((await (await s.raw('/backup', 'x', c.Admin)).json()).message, /does not accept files/); assert.match((await s.enter('/setup', { username: 'me', name: 'M', password: PW })).message, /already complete/);
+  await A('saveProject', { name: 'Visitor project' }); assert.equal((await A('projects')).data.length, before.length + 1); await s.inside('runAlarm');
+  const again = (await s.enter('/login', ses.demo[0])).cookie; assert.equal((await s.as(again)('projects')).data.length, before.length);
+});

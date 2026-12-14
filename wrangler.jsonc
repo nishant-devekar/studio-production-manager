@@ -10,6 +10,7 @@
   "durable_objects": { "bindings": [{ "name": "STUDIO", "class_name": "Studio" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Studio"] }],
   // Decides when a day starts for ETAs and daily backups.
-  "vars": { "TIME_ZONE": "Asia/Kolkata" },
+  // DEMO "on" shows sample data with role buttons and resets every 24 hours. "off" opens the real studio, which is kept separately.
+  "vars": { "TIME_ZONE": "Asia/Kolkata", "DEMO": "on" },
   "observability": { "enabled": true }
 }

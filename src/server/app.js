@@ -8,13 +8,15 @@ const A = require('./access');
 
 const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', pdf: 'application/pdf', csv: 'text/csv; charset=utf-8', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 const MAX_JSON = 2e6;
+const DEMO_OFF = ['addUser', 'editUser', 'setUserDisabled', 'resetUserPassword', 'changePassword'];
 const SECURITY = { 'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow', 'Cross-Origin-Resource-Policy': 'same-origin' };
 // Collects a body piece by piece and stops at the limit.
 const collector = (max) => { const a = []; let n = 0; return { add: (d) => { n += d.length; if (n > max) throw new AppError(`This file is larger than ${Math.round(max / 1048576) || 1} MB.`); a.push(d); }, done: () => Buffer.concat(a) }; };
 
 // Request handling shared by the Node server and Cloudflare.
 // handle() takes { method, url, headers, ip, local, https, sameOrigin, body(max), stream } and returns { status, headers, body }.
-function createApp({ b, demo = false, setupCode = null, log, limits }) {
+// publicDemo: sample data that anyone with the link can open, so nothing in it may be uploaded or lock others out.
+function createApp({ b, demo = false, publicDemo = false, setupCode = null, log, limits }) {
   const listed = (id) => { const x = b.files.backups().find((y) => y.id === id); if (!x) throw new AppError('This backup is no longer in the list.'); return x; };
   const table = (token, me) => { const t = b.files.stash.get(String(token)); if (!t || t.owner !== me.id) throw new AppError('Choose the file again.'); return t; };
   const moneyFree = (entity, me, mapping) => { if (me.can.money) return mapping; if (entity === 'bids') A.refuse(); return { ...mapping, ...Object.fromEntries((A.MONEY_INPUT[entity] || []).map((k) => [k, null])) }; };
@@ -23,7 +25,7 @@ function createApp({ b, demo = false, setupCode = null, log, limits }) {
   const bidOnly = (entity, me) => { if (A.MONEY_ENTITY.includes(entity) && !me.can.money) A.refuse(); };
   // Handlers that need to know who is asking. Everything else goes straight to the services.
   const sys = {
-    info: (_, me) => ({ demo, me, ...(me.can.admin ? { root: b.ctx.root, backupFolder: b.files.folder(), cloud: b.files.usage ? b.files.usage() : null } : {}) }),
+    info: (_, me) => ({ demo, publicDemo, me, ...(me.can.admin ? { root: b.ctx.root, backupFolder: b.files.folder(), cloud: b.files.usage ? b.files.usage() : null } : {}) }),
     reportList: (_, me) => b.reports.reportList().filter((r) => A.reportAllowed(r.id, me.can)), report: (p, me) => { if (!A.reportAllowed(p.id, me.can)) A.refuse(); return A.trimReport(b.reports.report(p), me.can); },
     saveProject: (p, me) => b.api.saveProject({ ...p, keepMoney: !me.can.money }), saveTask: (p, me) => b.api.saveTask({ ...p, keepMoney: !me.can.money }),
     setArchived: (p, me) => { bidOnly(p.entity, me); return b.api.setArchived(p); }, attachments: (p, me) => { bidOnly(p.entity, me); return b.api.attachments(p); }, removeAttachment: ({ id }, me) => { bidOnly(attachmentEntity(id), me); return b.files.removeAttachment(id); },
@@ -66,6 +68,7 @@ function createApp({ b, demo = false, setupCode = null, log, limits }) {
     if (req.method === 'POST' && p.startsWith('/api/')) {
       const name = p.slice(5); const need = Object.hasOwn(A.NEEDS, name) ? A.NEEDS[name] : null; const fn = methods.get(name); if (!need || !fn) throw new AppError('Unknown request.');
       if (need !== 'view' && !me.can[need]) A.refuse();
+      if (publicDemo && DEMO_OFF.includes(name)) throw new AppError('This is switched off in the demo.');
       const raw = (await req.body(MAX_JSON)).toString(); let arg = {}; try { if (raw) arg = JSON.parse(raw); } catch { throw new AppError('Unreadable request.'); }
       const data = (await b.as(me, () => fn(arg && typeof arg === 'object' ? arg : {}, me, token))) ?? null;
       return json({ ok: true, data: me.can.money || name === 'info' || name === 'report' || name.startsWith('import') ? data : A.redact(data) });
@@ -79,12 +82,13 @@ function createApp({ b, demo = false, setupCode = null, log, limits }) {
         stash.set(token, { ...t, entity, owner: me.id }); if (stash.size > 30) stash.delete(stash.keys().next().value);
         return json({ ok: true, data: { token, file, headers: t.headers, count: t.rows.length, mapping, fields: importFields(entity, me) } });
       }
+      if (publicDemo) throw new AppError('The demo does not accept files.');
       if (g('replace')) bidOnly(attachmentEntity(g('replace')), me); else bidOnly(g('entity'), me);
       const item = { name: file, data: await req.body(limits.file) };
       return json({ ok: true, data: b.as(me, () => (g('replace') ? b.files.replaceAttachment(Number(g('replace')), item) : b.files.attach({ entity: g('entity'), id: Number(g('id')) }, [item]))) });
     }
     if (b.files.download && p.startsWith('/backup')) {
-      if (!me.can.admin) A.refuse();
+      if (!me.can.admin) A.refuse(); if (publicDemo && req.method === 'POST') throw new AppError('The demo does not accept files.');
       if (req.method === 'POST' && p === '/backup') return json({ ok: true, data: await b.files.upload(req.stream) });
       if (req.method === 'GET') { const x = listed(p.slice(8)); return reply(200, b.files.download(x.id), 'application/x-tar', download(`${x.name}.tar`)); }
     }

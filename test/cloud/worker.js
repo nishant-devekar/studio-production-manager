@@ -2,6 +2,7 @@
 import { Studio as Real, forward } from '../../src/cloud/worker.js';
 import demo from '../../src/server/demo.js';
 export class Studio extends Real {
+  constructor(ctx, env) { super(ctx, (ctx.id.name || '').startsWith('demo-') ? { ...env, DEMO: 'on' } : env); }
   seed() { demo.seed(this.backend); }
   everything() { const { api, reports } = this.backend; const out = { dashboard: api.dashboard(), tracker: api.tracker(), bids: api.bids(), tasks: api.tasks(), costs: api.costs() }; for (const { id } of reports.reportList()) out[id] = reports.report({ id }); return JSON.parse(JSON.stringify(out)); }
   // Rows read by one call, first with nothing in memory and then again.
