@@ -1,0 +1,28 @@
+# Runs the app behind Caddy, which gets and renews the HTTPS certificate by itself.
+# The app is reachable only through Caddy. See "Put it on the internet" in README.md.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      APP_URL: https://${DOMAIN:?Set DOMAIN in the .env file}
+      TZ: ${TZ:-Asia/Kolkata}
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+volumes:
+  data:
+  caddy:

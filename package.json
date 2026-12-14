@@ -1,0 +1,31 @@
+{
+  "name": "studio-production-manager",
+  "version": "0.1.0",
+  "description": "Production, bid and cost tracking web app for Matchmove and Rotoanim studios",
+  "author": "Studio Production Manager",
+  "private": true,
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server/server.js",
+    "demo": "node --disable-warning=ExperimentalWarning src/server/server.js --demo",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "pdfmake": "^0.2.23"
+  },
+  "devDependencies": {
+    "htm": "^3.1.1",
+    "preact": "^11.3.0"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "^0.12.5",
+      "uuid": "^11.1.1",
+      "archiver": "^8.0.0"
+    },
+    "minimatch": "^11.0.13"
+  }
+}
