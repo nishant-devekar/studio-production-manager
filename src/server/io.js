@@ -1,8 +1,7 @@
 'use strict';
-const fs = require('node:fs');
 const ExcelJS = require('exceljs');
 const { AppError } = require('./money');
-const { DEPARTMENTS, TASK_STATUSES, BID_STATUSES, PROJECT_STATUSES, PRIORITIES } = require('./db');
+const { DEPARTMENTS, TASK_STATUSES, BID_STATUSES, PROJECT_STATUSES, PRIORITIES } = require('./schema');
 
 const F = (key, label, required = false, hint = '') => ({ key, label, required, hint });
 const D = 'YYYY-MM-DD'; const DEP = DEPARTMENTS.join(' or ');
@@ -32,13 +31,13 @@ function cellValue(v) {
   if (typeof v === 'object') { if ('result' in v) return cellValue(v.result); if (v.richText) return v.richText.map((t) => t.text).join(''); if ('text' in v) return cellValue(v.text); if (v.error) return ''; return ''; }
   return v;
 }
-async function readTable(file) {
-  if (fs.statSync(file).size > 50 * 1024 * 1024) throw new AppError('This file is larger than 50 MB.');
+async function readTable(file, data) {
+  if (data.length > 50 * 1024 * 1024) throw new AppError('This file is larger than 50 MB.');
   let rows;
-  if (/\.csv$/i.test(file)) rows = parseCsv(fs.readFileSync(file, 'utf8'));
+  if (/\.csv$/i.test(file)) rows = parseCsv(data.toString('utf8'));
   else if (/\.xlsx$/i.test(file)) {
     const wb = new ExcelJS.Workbook();
-    try { await wb.xlsx.readFile(file); } catch { throw new AppError('This Excel file could not be read. Save it as .xlsx and try again.'); }
+    try { await wb.xlsx.load(data); } catch { throw new AppError('This Excel file could not be read. Save it as .xlsx and try again.'); }
     const ws = wb.worksheets[0]; if (!ws) throw new AppError('The workbook has no sheets.');
     rows = []; ws.eachRow({ includeEmpty: true }, (r) => { const a = []; for (let i = 1; i <= ws.columnCount; i++) a.push(cellValue(r.getCell(i).value)); rows.push(a); });
   } else throw new AppError('Choose an .xlsx or .csv file.');
@@ -76,50 +75,51 @@ function createImporter(services) {
   // Preview and commit share this path: a preview runs the real save and rolls it back,
   // so what the preview accepts is exactly what the import will accept.
   function process(entity, table, mapping, commit, acceptWarnings) {
-    const out = []; I.db().exec('BEGIN IMMEDIATE');
+    const out = []; const tx = (fn) => I.db().transaction(fn); const undo = {};
     try {
-      table.rows.forEach((row, n) => {
-        const r = { line: row.line, status: 'ready', message: '' }; const sp = `r${n}`;
-        I.db().exec(`SAVEPOINT ${sp}`);
-        try {
-          const o = toPayload(entity, row, mapping); r.values = Object.fromEntries(fields(entity).map((f) => [f.key, o[f.key]]));
-          if (duplicate(entity, o)) { r.status = 'duplicate'; r.message = 'Already exists, will be skipped.'; }
-          else {
-            try { I.nested(() => save[entity]({ ...o })); }
-            catch (e) { if (e.code !== 'CONFIRM') throw e; I.db().exec(`ROLLBACK TO ${sp}`); r.status = 'warning'; r.message = e.message; if (acceptWarnings) I.nested(() => save[entity]({ ...o, confirm: true })); }
-          }
-        } catch (e) { I.db().exec(`ROLLBACK TO ${sp}`); r.status = 'error'; r.message = e.code === 'INVALID' ? e.message : `This row could not be saved: ${e.message}`; r.values ||= Object.fromEntries(fields(entity).map((f) => [f.key, row.cells[Number(mapping[f.key] ?? -1)] ?? ''])); }
-        I.db().exec(`RELEASE ${sp}`); out.push(r);
+      tx(() => {
+        for (const row of table.rows) {
+          const r = { line: row.line, status: 'ready', message: '' };
+          try {
+            const o = toPayload(entity, row, mapping); r.values = Object.fromEntries(fields(entity).map((f) => [f.key, o[f.key]]));
+            if (duplicate(entity, o)) { r.status = 'duplicate'; r.message = 'Already exists, will be skipped.'; }
+            else {
+              try { tx(() => save[entity]({ ...o })); }
+              catch (e) { if (e.code !== 'CONFIRM') throw e; r.status = 'warning'; r.message = e.message; if (acceptWarnings) tx(() => save[entity]({ ...o, confirm: true })); }
+            }
+          } catch (e) { r.status = 'error'; r.message = e.code === 'INVALID' ? e.message : `This row could not be saved: ${e.message}`; r.values ||= Object.fromEntries(fields(entity).map((f) => [f.key, row.cells[Number(mapping[f.key] ?? -1)] ?? ''])); }
+          out.push(r);
+        }
+        if (!commit) throw undo;
       });
-      I.db().exec(commit ? 'COMMIT' : 'ROLLBACK');
-    } catch (e) { I.db().exec('ROLLBACK'); throw e; }
+    } catch (e) { if (e !== undo) throw e; }
     const n = (s) => out.filter((r) => r.status === s).length;
     return { rows: out, ready: n('ready'), duplicates: n('duplicate'), warnings: n('warning'), errors: n('error') };
   }
-  async function template(entity, file) {
+  async function template(entity) {
     const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Data'); const fs_ = fields(entity);
     ws.columns = fs_.map((f) => ({ header: f.label, key: f.key, width: Math.max(16, f.label.length + 4) })); ws.getRow(1).font = { bold: true }; ws.views = [{ state: 'frozen', ySplit: 1 }];
     const h = wb.addWorksheet('Guide'); h.columns = [{ header: 'Column', width: 32 }, { header: 'Required', width: 12 }, { header: 'Allowed values', width: 70 }]; h.getRow(1).font = { bold: true };
-    fs_.forEach((f) => h.addRow([f.label, f.required ? 'Yes' : 'No', f.hint])); await wb.xlsx.writeFile(file);
+    fs_.forEach((f) => h.addRow([f.label, f.required ? 'Yes' : 'No', f.hint])); return Buffer.from(await wb.xlsx.writeBuffer());
   }
   return { fields, guess, process, template };
 }
 
 // ---------- export ----------
 const plain = (v, t) => (v === null ? null : t === 'INR' || t === 'USD' ? v / 100 : t === 'rate' ? v / 10000 : v);
-async function exportXlsx(rep, file, subtitle) {
+async function exportXlsx(rep, subtitle) {
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet(rep.title.slice(0, 31));
   ws.addRow([rep.title]).font = { bold: true, size: 14 }; ws.addRow([subtitle]).font = { color: { argb: 'FF666666' } }; ws.addRow([]);
   const h = ws.addRow(rep.columns.map((c) => c.label)); h.font = { bold: true, color: { argb: 'FFFFFFFF' } }; h.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F3A5F' } }; });
   rep.rows.forEach((r) => ws.addRow(rep.columns.map((c) => plain(r[c.key], c.type))));
   rep.columns.forEach((c, i) => { const k = ws.getColumn(i + 1); k.width = Math.max(12, c.label.length + 3); k.numFmt = c.type === 'INR' ? '"₹"#,##0.00' : c.type === 'USD' ? '"$"#,##0.00' : c.type === 'rate' ? '0.00##' : 'General'; });
   ws.views = [{ state: 'frozen', ySplit: 4 }]; ws.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: rep.columns.length } };
-  await wb.xlsx.writeFile(file);
+  return Buffer.from(await wb.xlsx.writeBuffer());
 }
 const fixed = (v, t) => (v === null ? '' : t === 'INR' || t === 'USD' ? (v / 100).toFixed(2) : t === 'rate' ? String(v / 10000) : String(v));
-function exportCsv(rep, file) {
+function exportCsv(rep) {
   // A leading apostrophe stops spreadsheet apps from running text as a formula.
   const esc = (s, t) => { let x = s; if (t === 'text' && /^[=+\-@\t\r]/.test(x)) x = `'${x}`; return /[",\r\n]/.test(x) ? `"${x.replaceAll('"', '""')}"` : x; };
-  fs.writeFileSync(file, `﻿${[rep.columns.map((c) => esc(c.label, 'text')).join(','), ...rep.rows.map((r) => rep.columns.map((c) => esc(fixed(r[c.key], c.type), c.type)).join(','))].join('\r\n')}\r\n`);
+  return Buffer.from(`﻿${[rep.columns.map((c) => esc(c.label, 'text')).join(','), ...rep.rows.map((r) => rep.columns.map((c) => esc(fixed(r[c.key], c.type), c.type)).join(','))].join('\r\n')}\r\n`);
 }
 module.exports = { FIELDS, readTable, parseCsv, createImporter, exportXlsx, exportCsv };

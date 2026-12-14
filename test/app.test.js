@@ -67,28 +67,28 @@ test('a missing rate is reported, never guessed', () => {
   assert.equal(f.received.missing, 1); assert.equal(f.received.combined, 2500000); assert.equal(f.lowest.uncomparable, 1); const c = a.compare({ shot_id: a.bidDetail({ id: u }).shot_id, department: 'Matchmove' }); assert.equal(c.complete, false); assert.ok(!c.bids.some((x) => x.lowest));
 });
 test('14 Excel and CSV import: preview changes nothing, errors and duplicates are reported', async () => {
-  const { s } = base(); const file = path.join(dir, 'bids.xlsx'); await b.importer.template('bids', file);
+  const { s } = base(); const file = path.join(dir, 'bids.xlsx'); fs.writeFileSync(file, await b.importer.template('bids'));
   const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(file); const ws = wb.worksheets[0]; const heads = ws.getRow(1).values.slice(1); const row = (o) => ws.addRow(heads.map((h) => o[h] ?? null));
   const ok = { Project: 'project alpha', 'Sequence Number': '010', 'Shot Number': '010_030', Department: 'matchmove', 'Vendor Name': 'Vendor A', 'Received Date': new Date('2026-02-03T00:00:00Z'), 'Bid Reference Number': 'Q1', 'Original Received Bid Amount': 1200.5, 'Original Currency': 'INR', 'Approved Bid Amount': 1100, 'Bid Status': 'Approved' };
   row(ok); row(ok); row({ ...ok, 'Vendor Name': 'Nobody' }); row({ ...ok, 'Shot Number': '', 'Bid Reference Number': 'Q2' }); row({ ...ok, 'Vendor Name': 'Vendor B' }); await wb.xlsx.writeFile(file);
-  const t = await io.readTable(file); const map = b.importer.guess('bids', t.headers); assert.ok(Object.values(map).every((x) => x !== null));
+  const t = await io.readTable(file, fs.readFileSync(file)); const map = b.importer.guess('bids', t.headers); assert.ok(Object.values(map).every((x) => x !== null));
   const pre = b.importer.process('bids', t, map, false); assert.deepEqual([pre.ready, pre.duplicates, pre.errors, pre.warnings], [1, 1, 2, 1]); assert.equal(a.bids().length, 0); assert.equal(b.internal.q('SELECT * FROM shots').length, 0);
   const r = b.importer.process('bids', t, map, true); assert.equal(r.ready, 1); assert.equal(a.bids().length, 1); const x = a.bids()[0]; assert.equal(x.received_date, '2026-02-03'); assert.equal(x.received_minor, 120050); assert.equal(x.approved_minor, 110000);
-  const csv = path.join(dir, 'a.csv'); fs.writeFileSync(csv, 'Artist Name,Designation,Department\r\n"Rao, K",Lead,Rotoanim\r\nBad,,Paint\r\n'); const c = await io.readTable(csv); const rc = b.importer.process('artists', c, b.importer.guess('artists', c.headers), true); assert.deepEqual([rc.ready, rc.errors], [1, 1]); assert.equal(a.artists()[0].artist_name, 'Rao, K');
+  const csv = path.join(dir, 'a.csv'); fs.writeFileSync(csv, 'Artist Name,Designation,Department\r\n"Rao, K",Lead,Rotoanim\r\nBad,,Paint\r\n'); const c = await io.readTable(csv, fs.readFileSync(csv)); const rc = b.importer.process('artists', c, b.importer.guess('artists', c.headers), true); assert.deepEqual([rc.ready, rc.errors], [1, 1]); assert.equal(a.artists()[0].artist_name, 'Rao, K');
   a.saveTask({ ...s });
 });
 test('15 every report runs and exports to Excel, CSV and PDF', async () => {
   const { v, s } = base(); const ar = a.saveArtist({ artist_name: '=cmd()', department: 'Matchmove' }); const t = a.saveTask({ ...s, artist_id: ar, original_eta: shift(-3) }); a.reviseEta({ task_id: t, new_eta: shift(-1), reason: 'x' });
   const id = a.addBid({ ...s, vendor_id: v[0], amount: 100, currency: 'USD', rate: 80 }); a.approveBid({ bid_id: id }); a.addCost({ bid_id: id, amount: 90, rate: 82 });
-  for (const r of b.reports.reportList()) { const rep = b.reports.report({ id: r.id }); assert.ok(rep.rows.length, r.id); const x = path.join(dir, `${r.id}.xlsx`); await io.exportXlsx(rep, x, 's'); const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(x); assert.equal(wb.worksheets[0].rowCount, rep.rows.length + 4, r.id); io.exportCsv(rep, path.join(dir, 'x.csv')); assert.equal((await reportPdf(rep, 's')).subarray(0, 4).toString(), '%PDF'); }
-  io.exportCsv(b.reports.report({ id: 'artist_workload' }), path.join(dir, 'x.csv')); assert.match(fs.readFileSync(path.join(dir, 'x.csv'), 'utf8'), /'=cmd\(\)/);
+  for (const r of b.reports.reportList()) { const rep = b.reports.report({ id: r.id }); assert.ok(rep.rows.length, r.id); const x = path.join(dir, `${r.id}.xlsx`); fs.writeFileSync(x, await io.exportXlsx(rep, 's')); const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(x); assert.equal(wb.worksheets[0].rowCount, rep.rows.length + 4, r.id); assert.ok(io.exportCsv(rep).length); assert.equal((await reportPdf(rep, 's')).subarray(0, 4).toString(), '%PDF'); }
+  assert.match(io.exportCsv(b.reports.report({ id: 'artist_workload' })).toString(), /'=cmd\(\)/);
   const vb = b.reports.report({ id: 'vendor_bids' }).rows[0]; assert.equal(vb.received_USD, 10000); assert.equal(vb.received_INR, 800000);
 });
 test('16-18 attachments, backup, restore and restart', () => {
-  const { v, s } = base(); const id = a.addBid({ ...s, vendor_id: v[0], amount: 100 }); const src = path.join(dir, 'quote.pdf'); fs.writeFileSync(src, 'PDF');
-  const [att] = b.files.attach({ entity: 'bid', id }, [src]); fs.rmSync(src); assert.equal(fs.readFileSync(b.files.attachmentPath(att), 'utf8'), 'PDF'); fs.writeFileSync(path.join(dir, 'x.exe'), ''); assert.throws(() => b.files.attach({ entity: 'bid', id }, [path.join(dir, 'x.exe')]));
+  const { v, s } = base(); const id = a.addBid({ ...s, vendor_id: v[0], amount: 100 }); const pdf = { name: 'quote.pdf', data: Buffer.from('PDF') };
+  const [att] = b.files.attach({ entity: 'bid', id }, [pdf]); assert.equal(b.files.readAttachment(att).toString(), 'PDF'); assert.throws(() => b.files.attach({ entity: 'bid', id }, [{ ...pdf, name: 'x.exe' }]));
   const bk = b.files.backup(); assert.ok(b.files.autoBackup()); assert.equal(b.files.autoBackup(), null, 'one automatic backup a day');
-  a.saveProject({ name: 'Made later' }); b.files.removeAttachment(att); b.files.restore(path.join(bk.folder, bk.name)); assert.equal(a.projects().length, 1); assert.equal(fs.readFileSync(b.files.attachmentPath(att), 'utf8'), 'PDF');
+  a.saveProject({ name: 'Made later' }); b.files.removeAttachment(att); b.files.restore(path.join(bk.folder, bk.name)); assert.equal(a.projects().length, 1); assert.equal(b.files.readAttachment(att).toString(), 'PDF');
   const safety = b.files.backups().find((x) => x.kind === 'safety'); b.files.restore(safety.id); assert.equal(a.projects().length, 2, 'safety backup undoes a restore');
   fs.appendFileSync(path.join(bk.folder, bk.name, 'studio_manager.db'), 'x'); assert.throws(() => b.files.restore(path.join(bk.folder, bk.name)), /damaged/); assert.equal(a.projects().length, 2); assert.equal(b.files.integrity().ok, true);
   b.close(); b = createBackend(dir); assert.equal(b.api.projects().length, 2); assert.equal(b.api.bids().length, 1);

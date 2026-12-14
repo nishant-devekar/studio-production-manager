@@ -1,0 +1,2 @@
+{ "name": "spm-test", "main": "worker.js", "compatibility_date": "2026-12-01", "compatibility_flags": ["nodejs_compat"], "assets": { "directory": "../../src/web" },
+  "durable_objects": { "bindings": [{ "name": "STUDIO", "class_name": "Studio" }] }, "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Studio"] }], "vars": { "TIME_ZONE": "Asia/Kolkata", "SETUP_CODE": "test-code" } }

@@ -68,7 +68,39 @@ Data is in `data/`: `database/`, `attachments/`, `exports/` and `logs/`. Automat
 | `APP_URL` | Public `https://` address when behind a proxy. Set for you by `compose.yaml` | none |
 | `TLS_CERT`, `TLS_KEY` | Certificate and key files, to serve HTTPS directly | none |
 
-### Put it on the internet
+### Put it online free with Cloudflare
+
+The app runs on Cloudflare's free plan with a permanent `https://` link. No server or domain is needed. You need a free Cloudflare account.
+
+1. Install and sign in. A browser page opens for you to approve:
+
+   ```bash
+   npm install && npx wrangler login
+   ```
+
+2. Publish. The link is printed at the end:
+
+   ```bash
+   npm run publish:cloud
+   ```
+
+3. Choose a setup code and paste it when asked. Only someone with this code can create the first admin account:
+
+   ```bash
+   npx wrangler secret put SETUP_CODE
+   ```
+
+4. Open the link and create the admin account straight away. Then add your team under **Team**.
+
+**Update:** run `npm run publish:cloud` again. Data is kept and people stay signed in.
+
+**Back up.** The app backs itself up daily, but inside the same Cloudflare account. Open **Backup & restore** regularly, download a backup and keep it somewhere else. The file holds all records and attachments, but not team accounts. To move to a new copy of the app, use **Upload backup**, then **Restore**.
+
+**Free plan limits:** 1 GB for records, attachments and backups together; 25 MB per attachment; 5 MB per imported file. Daily allowances for requests and database use reset at 00:00 UTC. If one runs out, the app stops working until then, and you are not charged.
+
+Set your time zone in `wrangler.jsonc`. It decides when a day starts for ETAs and daily backups.
+
+### Put it on your own server
 
 You need a small Linux server with Docker (1 GB of memory is a sensible starting point) and a domain name. Hosting and the domain are paid services that you sign up for yourself.
 
@@ -121,6 +153,8 @@ People are signed out after 12 hours, or when the app restarts. Restoring a back
 
 ## Code
 
-- `src/server/`: `db.js` (schema and migrations), `services.js` (business rules), `users.js` (accounts and sign-in), `access.js` (what each role can do), `money.js` (exact arithmetic), `reports.js`, `io.js` (Excel and CSV), `pdf.js`, `files.js` (attachments and backups), `server.js`
+- `src/server/`: `app.js` (requests, shared by both versions), `schema.js` (tables and migrations), `db.js` (SQLite on disk), `services.js` (business rules), `users.js` (accounts and sign-in), `access.js` (what each role can do), `money.js` (exact arithmetic), `reports.js`, `io.js` (Excel and CSV), `pdf.js`, `files.js` (attachments and backups), `server.js`
+- `src/cloud/`: the Cloudflare version's database, files, backups and entry point
+- `test/`: `npm test` checks the Node version, `npm run test:cloud` runs on Cloudflare's runtime, on your computer and without an account
 - `src/web/`: the browser interface (Preact, no build step)
 - `docs/business-and-ux-analysis.md`: the problem, research and decisions

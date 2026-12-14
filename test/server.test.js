@@ -1,8 +1,11 @@
 'use strict';
-const { test } = require('node:test'); const assert = require('node:assert/strict'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
+const { test, before, after } = require('node:test'); const assert = require('node:assert/strict'); const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { createServer } = require('../src/server/server'); const { NEEDS } = require('../src/server/access');
 const PW = 'quiet-river-lamp-42';
+// npm run test:cloud runs these same tests on Cloudflare's runtime.
+const CLOUD = process.env.SPM_TARGET === 'cloud'; let cf; if (CLOUD) { before(async () => { cf = await require('./cloud/runtime').runtime(); }); after(async () => { await cf.stop(); cf.clean(); }); }
 async function start(o) {
+  if (CLOUD) return require('./cloud/runtime').client(cf.url);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'spm-')); const app = createServer({ root, ...o }); await new Promise((r) => app.server.listen(0, '127.0.0.1', r)); const url = `http://127.0.0.1:${app.server.address().port}`;
   const raw = (p, body, cookie, headers = {}) => fetch(url + p, { method: 'POST', headers: { 'X-SPM': '1', ...(cookie ? { Cookie: cookie } : {}), ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body ?? {}) });
   const enter = async (p, body, h) => { const r = await raw(p, body, null, h); const j = await r.json(); return { ...j, cookie: r.headers.get('set-cookie')?.split(';')[0], full: r.headers.get('set-cookie') }; };
@@ -66,9 +69,9 @@ run('restoring an older backup keeps current accounts', async (s) => {
   const { call } = await team(s); const A = call.Admin; await A('backupNow'); const bk = (await A('backups')).data.find((x) => x.kind === 'manual').id; const late = (await A('addUser', { username: 'late', name: 'Late', role: 'Viewer' })).data; const id = (await A('users')).data.find((u) => u.role === 'Producer').id; await A('setUserDisabled', { id, disabled: true });
   assert.equal((await A('restore', { id: bk })).ok, true); const list = (await A('users')).data; assert.ok(list.some((u) => u.id === late.id)); assert.equal(list.find((u) => u.id === id).disabled, true);
 });
-test('the demo with published logins will not open to other computers', () => { assert.throws(() => createServer({ root: os.tmpdir(), demo: true, host: '0.0.0.0' }), /only runs on this computer/); });
+test('the demo with published logins will not open to other computers', { skip: CLOUD }, () => { assert.throws(() => createServer({ root: os.tmpdir(), demo: true, host: '0.0.0.0' }), /only runs on this computer/); });
 
-test('public mode: fixed address, https only, real visitor address, setup code always needed', async () => {
+test('public mode: fixed address, https only, real visitor address, setup code always needed', { skip: CLOUD }, async () => {
   assert.throws(() => createServer({ root: os.tmpdir(), appUrl: 'http://x.example' }), /https/); assert.throws(() => createServer({ root: os.tmpdir(), demo: true, appUrl: 'https://x.example' }), /only runs on this computer/);
   const http = require('node:http'); const s = await start({ appUrl: 'https://studio.example' }); const port = new URL(s.url).port;
   const ask = (method, p, { body, ...headers } = {}) => new Promise((ok, no) => { const r = http.request({ host: '127.0.0.1', port, method, path: p, headers: { Host: 'studio.example', 'X-SPM': '1', 'X-Forwarded-For': '203.0.113.9', ...headers } }, (x) => { let t = ''; x.on('data', (d) => { t += d; }); x.on('end', () => ok({ status: x.statusCode, headers: x.headers, text: t })); }); r.on('error', no); r.end(body); });

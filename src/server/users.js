@@ -8,9 +8,10 @@ const PARAMS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 async function hash(pw, salt = crypto.randomBytes(16)) { return `${salt.toString('base64')}:${(await gated(() => scrypt(pw, salt, 32, PARAMS))).toString('base64')}`; }
 async function matches(pw, stored) { const [s, h] = stored.split(':'); return crypto.timingSafeEqual(await gated(() => scrypt(pw, Buffer.from(s, 'base64'), 32, PARAMS)), Buffer.from(h, 'base64')); }
 // Password checks are deliberately slow. Only a few run at once, so a flood of attempts cannot tie up the server.
-let running = 0; const waiting = [];
+let running = 0; let most = 4; const waiting = [];
+const limitParallel = (n) => { most = n; };
 async function gated(fn) {
-  if (running >= 4) { if (waiting.length >= 40) throw new AppError('The app is busy. Try again in a moment.'); await new Promise((r) => waiting.push(r)); } else running++;
+  if (running >= most) { if (waiting.length >= 40) throw new AppError('The app is busy. Try again in a moment.'); await new Promise((r) => waiting.push(r)); } else running++;
   try { return await fn(); } finally { const next = waiting.shift(); if (next) next(); else running--; }
 }
 const COMMON = ['password', 'qwerty', '12345', 'letmein', 'welcome', 'studio', 'abcdef', 'admin'];
@@ -18,8 +19,7 @@ const DUMMY = `${Buffer.alloc(16).toString('base64')}:${Buffer.alloc(32).toStrin
 const MAX_AGE = 12 * 36e5; const BLOCK = 5 * 6e4;
 const LIMITS = { pair: 10, ip: 50, user: 200 }; // failed attempts per 5 minutes
 
-function createUsers({ internal: I }, as, log = () => {}) {
-  const sessions = new Map(); const fails = new Map();
+function createUsers({ internal: I }, as, log = () => {}, { sessions, fails } = { sessions: new Map(), fails: new Map() }) {
   const view = (u) => ({ id: u.id, username: u.username, name: u.display_name, role: u.role, must_change: !!u.must_change, disabled: !!u.disabled_at, last_login: u.last_login, can: Object.fromEntries(['edit', 'money', 'admin'].map((p) => [p, ROLES[u.role].includes(p)])) });
   const row = (id) => I.get('users', id, 'User');
   const count = () => I.one('SELECT COUNT(*) n FROM users').n;
@@ -41,7 +41,7 @@ function createUsers({ internal: I }, as, log = () => {}) {
     if (list.some((x) => x.f.n >= x.max)) throw new AppError('Too many attempts. Try again in 5 minutes.');
     for (const x of list) { x.f.n++; fails.set(x.k, x.f); }
     if (fails.size > 20000) for (const [k, f] of fails) if (now - f.at > BLOCK) fails.delete(k);
-    return () => list.forEach((x) => { x.f.n--; });
+    return () => list.forEach((x) => { const f = fails.get(x.k); if (f) fails.set(x.k, { n: f.n - 1, at: f.at }); });
   }
   return {
     count, ROLES, attempt,
@@ -66,4 +66,4 @@ function createUsers({ internal: I }, as, log = () => {}) {
     async seed(list) { for (const u of list) insert(u, await hash(u.password), u.role, false); },
   };
 }
-module.exports = { createUsers, ROLES };
+module.exports = { createUsers, ROLES, limitParallel };

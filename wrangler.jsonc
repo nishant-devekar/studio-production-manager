@@ -1,0 +1,15 @@
+{
+  // Cloudflare setup. See "Put it online free with Cloudflare" in README.md.
+  "name": "studio-production-manager",
+  "main": "src/cloud/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "src/web" },
+  "durable_objects": { "bindings": [{ "name": "STUDIO", "class_name": "Studio" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Studio"] }],
+  // Decides when a day starts for ETAs and daily backups.
+  "vars": { "TIME_ZONE": "Asia/Kolkata" },
+  "observability": { "enabled": true }
+}

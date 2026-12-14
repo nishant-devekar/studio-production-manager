@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server/server.js",
     "demo": "node --disable-warning=ExperimentalWarning src/server/server.js --demo",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "test:cloud": "SPM_TARGET=cloud node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/server.test.js test/cloud/cloud.test.js",
+    "publish:cloud": "wrangler deploy"
   },
   "dependencies": {
     "exceljs": "^4.4.0",
@@ -15,7 +17,8 @@
   },
   "devDependencies": {
     "htm": "^3.1.1",
-    "preact": "^11.3.0"
+    "preact": "^11.3.0",
+    "wrangler": "^4.172.1"
   },
   "engines": {
     "node": ">=22.13"

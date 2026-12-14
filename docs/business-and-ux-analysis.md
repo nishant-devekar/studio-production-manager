@@ -8,6 +8,8 @@
 
 **Access, decided 14 December 2026:** the team signs in over the internet. Accounts are created by an admin only; there is no public sign-up.
 
+**Hosting, decided 14 December 2026:** Cloudflare's free plan, so the team has a permanent link at no cost. This replaces the local-only data rule. The app can still run on your own server.
+
 ## 1. The problem
 
 A matchmove and rotoanim studio splits shots between its own artists and outside vendors. The facts about one shot end up in different places: the ETA in a tracking sheet, the vendor's quote in an email, the agreed price in a chat, the final cost in an invoice.

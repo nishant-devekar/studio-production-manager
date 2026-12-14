@@ -6,7 +6,7 @@ const set = (perm, names) => names.split(' ').forEach((n) => { NEEDS[n] = perm; 
 set('view', 'meta info pulse search projects projectDetail artists artistDetail vendors vendorDetail tasks taskDetail tracker shotDetail dashboard activity attachments reportList report changePassword');
 set('edit', 'saveProject saveArtist saveVendor setArchived saveTask patchTasks reviseEta removeAttachment importFields importPreview importCommit');
 set('money', 'bids bidDetail compare addBid editBid bidPrice approveBid setBidStatus setBidRate costs addCost voidCost costSummary rates addRate rateFor');
-set('admin', 'users addUser editUser setUserDisabled resetUserPassword saveSettings backups backupNow verifyBackup restore setBackupFolder integrity');
+set('admin', 'users addUser editUser setUserDisabled resetUserPassword saveSettings backups backupNow verifyBackup deleteBackup restore setBackupFolder integrity');
 
 const MONEY_KEY = /(_minor|_converted|_INR|_USD|^rate_.*|^finance|^received|^approved|^actual|^budget.*|^currency|^bids|^bid_.*|^costs|^recentBids|^undecided|^received_bids|^approved_bids|^rejected_bids)$/;
 const MONEY_ENTITY = ['bid', 'cost', 'exchange_rate'];

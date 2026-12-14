@@ -4,3 +4,6 @@ data-demo
 test
 docs
 .env
+.wrangler
+.dev.vars
+.setup-code

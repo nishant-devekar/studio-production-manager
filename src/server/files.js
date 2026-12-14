@@ -5,11 +5,10 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { openDatabase, SCHEMA_VERSION } = require('./db');
 const { AppError } = require('./money');
+const { day, stamp } = require('./clock');
+const { EXT, FOLDER, KEEP_AUTO, BACKUP_RE, checkFile } = require('./file-rules');
 
-const EXT = ['pdf', 'xlsx', 'csv', 'docx', 'jpg', 'jpeg', 'png'];
-const FOLDER = { project: 'projects', vendor: 'vendors', bid: 'bids', task: 'documents' };
-const KEEP_AUTO = 14;
-const BACKUP_RE = /^SPM-\d{8}-\d{9}-(manual|auto|safety)$/;
+
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const makeDirs = (root) => { for (const d of ['database/backups', 'attachments/projects', 'attachments/vendors', 'attachments/bids', 'attachments/documents', 'exports', 'logs']) fs.mkdirSync(path.join(root, d), { recursive: true }); };
 
@@ -17,16 +16,13 @@ function createFiles(ctx, services, log = () => {}) {
   const { internal: I } = services; const dbFile = path.join(ctx.root, 'database', 'studio_manager.db'); const attRoot = path.join(ctx.root, 'attachments'); const defaultBackups = path.join(ctx.root, 'database', 'backups');
 
   // ---------- attachments ----------
-  function copyIn(entity, id, source) {
-    if (!Object.hasOwn(FOLDER, entity)) throw new AppError('Files cannot be attached to this record.');
-    I.get(`${entity}s`, id, 'Record');
-    const ext = path.extname(source).slice(1).toLowerCase(); if (!EXT.includes(ext)) throw new AppError('Attach a PDF, XLSX, CSV, DOCX, JPG or PNG file.');
-    const st = fs.statSync(source); if (!st.isFile()) throw new AppError('Choose a file.');
-    const rel = path.posix.join(FOLDER[entity], `${crypto.randomUUID()}.${ext}`); fs.copyFileSync(source, path.join(attRoot, rel), fs.constants.COPYFILE_EXCL);
-    return { rel, name: path.basename(source), size: st.size };
+  function copyIn(entity, id, { name, data }) {
+    const ext = checkFile(I, entity, id, name); const rel = path.posix.join(FOLDER[entity], `${crypto.randomUUID()}.${ext}`); fs.writeFileSync(path.join(attRoot, rel), data, { flag: 'wx' });
+    return { rel, name, size: data.length };
   }
-  function attach({ entity, id }, sources) {
-    return I.tx(() => sources.map((s) => { const f = copyIn(entity, id, s); const r = I.run('INSERT INTO attachments(entity,entity_id,file_name,stored_path,size) VALUES (?,?,?,?,?)', entity, Number(id), f.name, f.rel, f.size); I.audit(entity, Number(id), 'attached', null, null, f.name); return Number(r.lastInsertRowid); }));
+  // files: [{ name, data }]
+  function attach({ entity, id }, files) {
+    return I.tx(() => files.map((s) => { const f = copyIn(entity, id, s); const r = I.run('INSERT INTO attachments(entity,entity_id,file_name,stored_path,size) VALUES (?,?,?,?,?)', entity, Number(id), f.name, f.rel, f.size); const n = Number(r.lastInsertRowid); I.audit(entity, Number(id), 'attached', null, null, f.name); return n; }));
   }
   function attachmentPath(id) { const a = I.get('attachments', id, 'Attachment'); const p = path.resolve(attRoot, a.stored_path); if (!p.startsWith(attRoot + path.sep)) throw new AppError('This attachment path is not valid.'); if (!fs.existsSync(p)) throw new AppError('The attached file is missing from the attachments folder.'); return p; }
   function replaceAttachment(id, source) {
@@ -52,8 +48,7 @@ function createFiles(ctx, services, log = () => {}) {
     } finally { d.close(); }
   }
   function backup(kind = 'manual', target = folder()) {
-    const d = new Date(); const p = (n, l = 2) => String(n).padStart(l, '0');
-    const name = `SPM-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${p(d.getMilliseconds(), 3)}-${kind}`;
+    const d = new Date(); const name = `SPM-${stamp(d)}-${kind}`;
     fs.mkdirSync(target, { recursive: true }); const tmp = path.join(target, `.${name}.partial`); fs.mkdirSync(tmp);
     try {
       const file = path.join(tmp, 'studio_manager.db'); ctx.db.prepare('VACUUM INTO ?').run(file);
@@ -71,8 +66,8 @@ function createFiles(ctx, services, log = () => {}) {
     return out.sort((a, b) => b.created.localeCompare(a.created));
   }
   function autoBackup() {
-    if (I.settings().auto_backup !== 'on') return null; const day = new Date().toDateString();
-    if (backups().some((b) => b.kind === 'auto' && new Date(b.created).toDateString() === day)) return null;
+    if (I.settings().auto_backup !== 'on') return null; const today = day();
+    if (backups().some((b) => b.kind === 'auto' && day(new Date(b.created)) === today)) return null;
     let r; try { r = backup('auto'); } catch (e) { if (folder() === defaultBackups) throw e; log(`Backup folder unavailable (${e.message}); used the default folder.`); r = backup('auto', defaultBackups); }
     for (const b of backups().filter((x) => x.kind === 'auto' && x.folder === r.folder).slice(KEEP_AUTO)) fs.rmSync(b.id, { recursive: true, force: true });
     return r;
@@ -104,6 +99,8 @@ function createFiles(ctx, services, log = () => {}) {
     ctx.reporting = null; makeDirs(ctx.root); I.run("UPDATE settings SET value=? WHERE key='backup_folder'", keepFolder);
     for (const f of [oldDb, oldAtt]) fs.rmSync(f, { recursive: true, force: true }); log(`Restored ${dir}`); return { safety: safety.name };
   }
-  return { attach, attachmentPath, replaceAttachment, removeAttachment, backup, backups, autoBackup, restore, verify, integrity: () => checkDb(dbFile), folder, setFolder, EXT };
+  const removeBackup = (dir) => { fs.rmSync(dir, { recursive: true, force: true }); log(`Backup deleted: ${path.basename(dir)}`); return true; };
+  const saveExport = (name, data) => fs.writeFileSync(path.join(ctx.root, 'exports', name), data);
+  return { stash: new Map(), readAttachment: (id) => fs.readFileSync(attachmentPath(id)), removeBackup, saveExport, attach, attachmentPath, replaceAttachment, removeAttachment, backup, backups, autoBackup, restore, verify, integrity: () => checkDb(dbFile), folder, setFolder, EXT };
 }
 module.exports = { createFiles, makeDirs };

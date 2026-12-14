@@ -1,5 +1,6 @@
 'use strict';
-const C = require('./db');
+const C = require('./schema');
+const { day } = require('./clock');
 const M = require('./money');
 const { AppError } = M;
 
@@ -7,7 +8,7 @@ const DONE = ['Approved', 'Completed'];
 const NOT_LATE = [...DONE, 'On Hold', 'Cancelled'];
 const ACTIVE = ['In Progress', 'Submitted', 'Under Review', 'Client Feedback', 'Revision'];
 const PENDING = ['Unassigned', 'Assigned', 'On Hold'];
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const today = () => day();
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
 
 const clean = (v) => { const s = v === null || v === undefined ? '' : String(v).trim(); return s === '' ? null : s; };
@@ -31,12 +32,7 @@ function createServices(ctx) {
   const q = (sql, ...a) => ctx.db.prepare(sql).all(...a);
   const one = (sql, ...a) => ctx.db.prepare(sql).get(...a);
   const run = (sql, ...a) => ctx.db.prepare(sql).run(...a);
-  let depth = 0;
-  function tx(fn) {
-    if (depth) return fn();
-    ctx.db.exec('BEGIN IMMEDIATE'); depth++;
-    try { const r = fn(); ctx.db.exec('COMMIT'); return r; } catch (e) { ctx.db.exec('ROLLBACK'); throw e; } finally { depth--; }
-  }
+  const tx = (fn) => ctx.db.transaction(fn);
   const str = (v) => (v === null || v === undefined ? null : String(v));
   const audit = (entity, id, action, field, o, n, note) =>
     run('INSERT INTO audit_log(entity,entity_id,action,field,old_value,new_value,note,user_name) VALUES (?,?,?,?,?,?,?,?)', entity, id, action, field ?? null, str(o), str(n), note ?? null, ctx.user ?? null);
@@ -78,21 +74,32 @@ function createServices(ctx) {
   }
 
   // ---------- base rows ----------
-  const TASK_SQL = `SELECT t.*, s.sequence, s.shot_number, s.project_id, p.name project, a.artist_name artist, a.designation, v.name vendor,
-    COALESCE(t.revised_eta,t.original_eta) eta FROM tasks t JOIN shots s ON s.id=t.shot_id JOIN projects p ON p.id=s.project_id
-    LEFT JOIN artists a ON a.id=t.artist_id LEFT JOIN vendors v ON v.id=t.vendor_id WHERE t.archived_at IS NULL`;
-  const BID_SQL = `SELECT b.*, s.sequence, s.shot_number, s.project_id, p.name project, v.name vendor,
-    (SELECT SUM(amount_minor) FROM cost_entries c WHERE c.bid_id=b.id AND c.voided_at IS NULL) actual_minor
-    FROM bids b JOIN shots s ON s.id=b.shot_id JOIN projects p ON p.id=s.project_id JOIN vendors v ON v.id=b.vendor_id WHERE b.archived_at IS NULL`;
-  const COST_SQL = `SELECT c.*, s.sequence, s.shot_number, s.project_id, p.name project, b.vendor_id, v.name vendor, b.reference
-    FROM cost_entries c JOIN shots s ON s.id=c.shot_id JOIN projects p ON p.id=s.project_id LEFT JOIN bids b ON b.id=c.bid_id
-    LEFT JOIN vendors v ON v.id=b.vendor_id WHERE c.voided_at IS NULL`;
+  // Joined in memory from whole tables. On Cloudflare db.table() is cached until that table changes,
+  // because the free plan limits how many rows can be read each day.
+  const table = (name) => ctx.db.table(name);
+  const byId = (name) => new Map(table(name).map((r) => [r.id, r]));
+  const fold = (v) => String(v).replace(/[A-Z]/g, (c) => c.toLowerCase()); // the same order as COLLATE NOCASE
+  const order = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+  function places() { const P = byId('projects'); return new Map(table('shots').map((s) => [s.id, { sequence: s.sequence, shot_number: s.shot_number, project_id: s.project_id, project: P.get(s.project_id).name }])); }
+  function taskRows() {
+    const S = places(); const A = byId('artists'); const V = byId('vendors');
+    return table('tasks').filter((t) => !t.archived_at).map((t) => { const a = A.get(t.artist_id); return { ...t, ...S.get(t.shot_id), artist: a?.artist_name ?? null, designation: a?.designation ?? null, vendor: V.get(t.vendor_id)?.name ?? null, eta: t.revised_eta ?? t.original_eta }; })
+      .map((t) => [fold(t.project), fold(t.sequence), fold(t.shot_number), t]).sort((x, y) => order(x[0], y[0]) || order(x[1], y[1]) || order(x[2], y[2]) || x[3].id - y[3].id).map((x) => x[3]);
+  }
+  function bidRows() {
+    const S = places(); const V = byId('vendors'); const spent = new Map(); for (const c of table('cost_entries')) if (c.bid_id && !c.voided_at) spent.set(c.bid_id, (spent.get(c.bid_id) || 0) + c.amount_minor);
+    return table('bids').filter((b) => !b.archived_at).map((b) => ({ ...b, ...S.get(b.shot_id), vendor: V.get(b.vendor_id).name, actual_minor: spent.get(b.id) ?? null })).sort((x, y) => order(y.received_date, x.received_date) || y.id - x.id);
+  }
+  function costRows() {
+    const S = places(); const V = byId('vendors'); const B = byId('bids');
+    return table('cost_entries').filter((c) => !c.voided_at).map((c) => { const b = B.get(c.bid_id); return { ...c, ...S.get(c.shot_id), vendor_id: b?.vendor_id ?? null, vendor: V.get(b?.vendor_id)?.name ?? null, reference: b?.reference ?? null }; }).sort((x, y) => order(y.cost_date, x.cost_date) || y.id - x.id);
+  }
   const inRange = (d, f) => (!f.from && !f.to) || (!!d && (!f.from || d >= f.from) && (!f.to || d <= f.to));
   const match = (r, f, keys) => keys.every((k) => f[k] === undefined || f[k] === null || f[k] === '' || String(r[k]) === String(f[k]));
   const has = (v, s) => !s || String(v ?? '').toLowerCase().includes(String(s).toLowerCase());
   function tasks(f = {}) {
     const now = today();
-    return q(`${TASK_SQL} ORDER BY p.name, s.sequence, s.shot_number, t.id`).map((t) => {
+    return taskRows().map((t) => {
       t.overdue = !!t.eta && t.eta < now && !NOT_LATE.includes(t.status);
       t.days_left = t.eta && !NOT_LATE.includes(t.status) ? daysBetween(now, t.eta) : null;
       t.slip_days = t.revised_eta && t.original_eta ? daysBetween(t.original_eta, t.revised_eta) : 0;
@@ -104,11 +111,11 @@ function createServices(ctx) {
       && has([t.project, t.sequence, t.shot_number, t.artist, t.vendor, t.description].join(' '), f.search));
   }
   function bids(f = {}) {
-    return q(`${BID_SQL} ORDER BY b.received_date DESC, b.id DESC`).filter((b) => match(b, f, ['project_id', 'vendor_id', 'department', 'status', 'currency', 'shot_id'])
+    return bidRows().filter((b) => match(b, f, ['project_id', 'vendor_id', 'department', 'status', 'currency', 'shot_id'])
       && (!f.undecided || !['Approved', 'Rejected'].includes(b.status)) && has(b.shot_number, f.shot) && inRange(b.received_date, f)
       && has([b.project, b.sequence, b.shot_number, b.vendor, b.reference, b.task_description].join(' '), f.search));
   }
-  const costs = (f = {}) => q(`${COST_SQL} ORDER BY c.cost_date DESC, c.id DESC`).filter((c) => match(c, f, ['project_id', 'vendor_id', 'department', 'currency', 'shot_id', 'bid_id'])
+  const costs = (f = {}) => costRows().filter((c) => match(c, f, ['project_id', 'vendor_id', 'department', 'currency', 'shot_id', 'bid_id'])
     && inRange(c.cost_date, f) && has([c.project, c.sequence, c.shot_number, c.vendor, c.description].join(' '), f.search));
 
   // Lowest received quote for each shot + department. Quotes in different currencies are compared
@@ -202,9 +209,9 @@ function createServices(ctx) {
     return tx(() => unique(() => write(table, entity, id, cols), 'An active record with this name already exists.'));
   }
   function projects(f = {}) {
-    const ts = Map.groupBy(tasks(), (t) => t.project_id);
+    const ts = Map.groupBy(tasks(), (t) => t.project_id); const shots = Map.groupBy(table('shots'), (x) => x.project_id);
     return q('SELECT * FROM projects ORDER BY name').filter((p) => (f.archived ? true : !p.archived_at) && (!f.status || p.status === f.status) && has([p.name, p.client, p.manager].join(' '), f.search))
-      .map((p) => ({ ...p, code: `PRJ-${String(p.id).padStart(4, '0')}`, ...taskCounts(ts.get(p.id) || []), shots: one('SELECT COUNT(*) n FROM shots WHERE project_id=?', p.id).n }));
+      .map((p) => ({ ...p, code: `PRJ-${String(p.id).padStart(4, '0')}`, ...taskCounts(ts.get(p.id) || []), shots: (shots.get(p.id) || []).length }));
   }
   function projectDetail({ id }) {
     const p = projects({ archived: true }).find((x) => x.id === Number(id)); if (!p) throw new AppError('Project was not found.');
@@ -493,7 +500,7 @@ function createServices(ctx) {
   }
   function search({ text }) {
     if (!clean(text)) return []; const s = clean(text);
-    return [...q(`SELECT s.id, s.sequence, s.shot_number, p.name project FROM shots s JOIN projects p ON p.id=s.project_id`).filter((x) => has(`${x.project} ${x.sequence} ${x.shot_number}`, s)).slice(0, 8).map((x) => ({ type: 'shot', id: x.id, label: x.shot_number, hint: `${x.project}${x.sequence ? ` / ${x.sequence}` : ''}` })),
+    return [...[...places()].map(([id, x]) => ({ id, ...x })).filter((x) => has(`${x.project} ${x.sequence} ${x.shot_number}`, s)).slice(0, 8).map((x) => ({ type: 'shot', id: x.id, label: x.shot_number, hint: `${x.project}${x.sequence ? ` / ${x.sequence}` : ''}` })),
       ...projects({ search: s }).slice(0, 4).map((x) => ({ type: 'project', id: x.id, label: x.name, hint: x.client || '' })), ...artists({ search: s }).slice(0, 4).map((x) => ({ type: 'artist', id: x.id, label: x.artist_name, hint: x.department })),
       ...vendors({ search: s }).slice(0, 4).map((x) => ({ type: 'vendor', id: x.id, label: x.name, hint: x.location || '' })), ...bids().filter((b) => has(b.reference, s)).slice(0, 4).map((b) => ({ type: 'bid', id: b.id, label: b.reference, hint: `${b.vendor}, ${b.shot_number}` }))];
   }
@@ -502,6 +509,6 @@ function createServices(ctx) {
 
   const api = { meta, search, projects, projectDetail, saveProject, artists, artistDetail, saveArtist, vendors, vendorDetail, saveVendor, setArchived, tasks, taskDetail, saveTask, patchTasks, reviseEta, bids, bidDetail, addBid, editBid, bidPrice, approveBid, setBidStatus, setBidRate, compare,
     pulse: () => one('SELECT COALESCE(MAX(id),0) n FROM audit_log').n, costs, addCost, voidCost, costSummary, rates, addRate, rateFor: ({ date: d }) => rateFor(date(d, 'Date', true)), tracker, shotDetail, dashboard, activity, attachments, saveSettings };
-  return { api, internal: { db: () => ctx.db, nested: (fn) => { depth++; try { return fn(); } finally { depth--; } }, q, one, run, tx, get, audit, add, emptyMoney, finance, taskCounts, settings, today, daysBetween, monthOf, lowestQuotes, DONE, NOT_LATE } };
+  return { api, internal: { db: () => ctx.db, q, one, run, tx, get, audit, add, emptyMoney, finance, taskCounts, settings, today, daysBetween, monthOf, lowestQuotes, DONE, NOT_LATE } };
 }
 module.exports = { createServices, today, date };

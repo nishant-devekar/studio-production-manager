@@ -1,5 +1,5 @@
 # Runs the app behind Caddy, which gets and renews the HTTPS certificate by itself.
-# The app is reachable only through Caddy. See "Put it on the internet" in README.md.
+# The app is reachable only through Caddy. See "Put it on your own server" in README.md.
 services:
   app:
     build: .
